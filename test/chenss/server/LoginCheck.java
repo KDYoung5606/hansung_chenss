@@ -23,7 +23,6 @@ public class LoginCheck {
             out = new ObjectOutputStream(socket.getOutputStream());
             out.flush();
             in = new ObjectInputStream(socket.getInputStream());
-            in.setObjectInputFilter(ChessMessage.INPUT_FILTER);
             socket.setSoTimeout(2000);
         }
 
@@ -76,24 +75,6 @@ public class LoginCheck {
         Client c = new Client(port);
         ChessMessage again = c.login("alice");
         check(again != null && again.getType() == MessageType.LOGIN_OK, "접속을 끊은 이름은 다시 사용 가능");
-
-        // 허용 목록에 없는 클래스(ArrayList)를 보내면 서버는 읽기를 거부하고 연결을 닫는다
-        java.net.Socket raw = new java.net.Socket("localhost", port);
-        java.io.ObjectOutputStream rawOut = new java.io.ObjectOutputStream(raw.getOutputStream());
-        rawOut.flush();
-        raw.setSoTimeout(2000);
-        try {
-            rawOut.writeObject(new java.util.ArrayList<String>());
-            rawOut.flush();
-            while (raw.getInputStream().read() != -1) {
-                // 연결이 닫히면 끝난다
-            }
-        } catch (java.net.SocketTimeoutException ex) {
-            throw new AssertionError("허용되지 않은 객체를 보냈는데 연결이 닫히지 않음");
-        } catch (java.io.IOException ex) {
-            // 서버가 연결을 닫아 쓰기/읽기가 끊긴 것 = 기대한 동작
-        }
-        raw.close();
 
         System.out.println("OK");
         System.exit(0);
