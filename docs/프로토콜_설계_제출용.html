@@ -35,7 +35,7 @@
 <body>
 
 <h1>프로토콜 설계 확인 - 첸스(chenss): JAVA Swing 기반 2인 네트워크 체스</h1>
-<div class="who">투맨 | 강성진(2071283) · 김동영(2271323)</div>
+<div class="who">투맨 | 강성진(2071283), 김동영(2271323)</div>
 
 <h2>(1) 메시지 형식</h2>
 <h3>전송 방식</h3>
@@ -46,17 +46,17 @@
 <h3>메시지 구조: <code>ChessMessage</code> 클래스 (메시지 종류에 해당하는 필드만 채우고 나머지는 null/0)</h3>
 <ul class="fields">
   <li><code>MessageType type;</code> → 메시지 종류 (enum, 21종, 아래 (2) 목록 참조)</li>
-  <li><code>PieceColor color;</code> → 색 (<code>WHITE</code> / <code>BLACK</code>): 게임 종료·미션 결과의 승자</li>
-  <li><code>Move move;</code> → 이동 (출발 칸과 도착 칸의 행·열)</li>
-  <li><code>String text;</code> → 로그인 이름, 채팅·안내 문구, 미션 답</li>
+  <li><code>PieceColor color;</code> → 색 (<code>WHITE</code> / <code>BLACK</code>): 게임 종료/미션 결과의 승자</li>
+  <li><code>Move move;</code> → 이동 (출발 칸과 도착 칸의 행/열)</li>
+  <li><code>String text;</code> → 로그인 이름, 채팅/안내 문구, 미션 답</li>
   <li><code>int roomId;</code> → 입장할 방 번호</li>
   <li><code>int moveCount;</code> → 새 방을 만들 수 기록의 번호</li>
   <li><code>Role role;</code> → 입장 방식 (선수 / 관전)</li>
-  <li><code>RoomInfo[] rooms;</code> → 대기방 목록 (방 번호, 이름, 선수·관전자 수, 진행 여부)</li>
-  <li><code>RoomState state;</code> → 방 하나의 현재 상태 (방장·선수·관전자 이름, 준비 여부, 현재 차례, 수 기록)</li>
+  <li><code>RoomInfo[] rooms;</code> → 대기방 목록 (방 번호, 이름, 선수/관전자 수, 진행 여부)</li>
+  <li><code>RoomState state;</code> → 방 하나의 현재 상태 (방장/선수/관전자 이름, 준비 여부, 현재 차례, 수 기록)</li>
   <li><code>GameEndReason reason;</code> → 게임 종료 이유 (킹 포획 / 항복 / 상대가 나감)</li>
   <li><code>MissionInfo mission;</code> → 찬스 미션 내용 (종류, 문제, 제한 시간)</li>
-  <li><code>ErrorCode error;</code> → 요청 실패 이유 (이름 중복·규칙 위반, 로그인 전, 방/자리 없음, 권한 없음, 둘 수 없는 이동, 미션 중, 오답)</li>
+  <li><code>ErrorCode error;</code> → 요청 실패 이유 (이름 중복/규칙 위반, 로그인 전, 방/자리 없음, 권한 없음, 둘 수 없는 이동, 미션 중, 오답)</li>
 </ul>
 
 <h2>(2) 메시지 목록</h2>
@@ -68,10 +68,10 @@
   <tr class="s2c"><td>ROOM_LIST</td><td>S→C</td><td>ROOM_LIST + rooms</td><td>로그인 직후와 방 목록이 바뀔 때마다 대기방에 있는 접속자에게 서버가 먼저 보냄</td></tr>
   <tr class="s2c"><td>ERROR</td><td>S→C</td><td>ERROR + error + text</td><td>요청이 실패했을 때 요청자에게만 이유(ErrorCode)와 안내 문구를 돌려줌</td></tr>
   <tr class="s2c"><td>SYSTEM</td><td>S→C</td><td>SYSTEM + text</td><td>입장, 퇴장, 게임 시작, 미션 안내를 방 안 전원에게 서버가 먼저 보냄</td></tr>
-  <tr class="c2s"><td>CREATE_ROOM</td><td>C→S</td><td>CREATE_ROOM</td><td>새 방을 만들고 요청자를 WHITE 선수·방장으로 입장. 성공: ROOM_STATE + 방 목록 갱신 / 실패(이미 방에 있음): ERROR(ROOM_UNAVAILABLE)</td></tr>
-  <tr class="c2s"><td>JOIN_ROOM</td><td>C→S</td><td>JOIN_ROOM + roomId + role</td><td>선수 또는 관전으로 입장. 성공: 방 전원에게 ROOM_STATE + SYSTEM / 실패: ERROR(ROOM_UNAVAILABLE: 없는 방, SEAT_UNAVAILABLE: 선수 자리 없음·게임 중)</td></tr>
-  <tr class="s2c"><td>ROOM_STATE</td><td>S→C</td><td>ROOM_STATE + state</td><td>입장, 퇴장, 준비, 이동, 시작, 종료 등 방이 바뀔 때마다 방 안 전원(선수·관전자)에게 서버가 먼저 보냄. 클라이언트는 수 기록을 처음부터 재생해 판을 그림</td></tr>
-  <tr class="c2s"><td>SIT</td><td>C→S</td><td>SIT</td><td>관전자가 빈 선수 자리에 앉음. 성공: ROOM_STATE / 실패: ERROR(NOT_ALLOWED: 관전자 아님, SEAT_UNAVAILABLE: 자리 없음·게임 중)</td></tr>
+  <tr class="c2s"><td>CREATE_ROOM</td><td>C→S</td><td>CREATE_ROOM</td><td>새 방을 만들고 요청자를 WHITE 선수/방장으로 입장. 성공: ROOM_STATE + 방 목록 갱신 / 실패(이미 방에 있음): ERROR(ROOM_UNAVAILABLE)</td></tr>
+  <tr class="c2s"><td>JOIN_ROOM</td><td>C→S</td><td>JOIN_ROOM + roomId + role</td><td>선수 또는 관전으로 입장. 성공: 방 전원에게 ROOM_STATE + SYSTEM / 실패: ERROR(ROOM_UNAVAILABLE: 없는 방, SEAT_UNAVAILABLE: 선수 자리 없음/게임 중)</td></tr>
+  <tr class="s2c"><td>ROOM_STATE</td><td>S→C</td><td>ROOM_STATE + state</td><td>입장, 퇴장, 준비, 이동, 시작, 종료 등 방이 바뀔 때마다 방 안 전원(선수/관전자)에게 서버가 먼저 보냄. 클라이언트는 수 기록을 처음부터 재생해 판을 그림</td></tr>
+  <tr class="c2s"><td>SIT</td><td>C→S</td><td>SIT</td><td>관전자가 빈 선수 자리에 앉음. 성공: ROOM_STATE / 실패: ERROR(NOT_ALLOWED: 관전자 아님, SEAT_UNAVAILABLE: 자리 없음/게임 중)</td></tr>
   <tr class="c2s"><td>READY</td><td>C→S</td><td>READY</td><td>방장이 아닌 선수의 준비/준비 취소. 성공: ROOM_STATE / 실패: ERROR(NOT_ALLOWED)</td></tr>
   <tr class="c2s"><td>START_GAME</td><td>C→S</td><td>START_GAME</td><td>방장이 게임 시작. 성공: 방 전원에게 ROOM_STATE(게임 중) + SYSTEM / 실패(방장 아님, 상대 없음, 준비 전): ERROR(NOT_ALLOWED)</td></tr>
   <tr class="c2s"><td>LEAVE_ROOM</td><td>C→S</td><td>LEAVE_ROOM</td><td>방 나가기. 게임 중인 선수가 나가면 상대 승리(GAME_OVER), 방장이면 다음 사람에게 위임. 요청자에게 LOBBY + ROOM_LIST</td></tr>
@@ -80,7 +80,7 @@
   <tr class="c2s"><td>RESIGN</td><td>C→S</td><td>RESIGN</td><td>항복. 성공: 방 전원에게 GAME_OVER(RESIGN) + ROOM_STATE / 실패(게임 중인 선수 아님): ERROR(NOT_ALLOWED)</td></tr>
   <tr class="s2c"><td>GAME_OVER</td><td>S→C</td><td>GAME_OVER + color(승자) + reason</td><td>킹 포획, 항복, 상대가 나간 경우 방 전원에게 서버가 먼저 보냄. 방은 유지되고 대기 상태로 돌아감</td></tr>
   <tr class="c2s"><td>CHAT</td><td>C→S</td><td>CHAT + text</td><td>같은 방 전원에게 전달(200자 초과는 잘림). 실패(방 밖): ERROR(NOT_ALLOWED)</td></tr>
-  <tr class="s2c"><td>CHAT</td><td>S→C</td><td>CHAT + text</td><td>"이름 : 내용" 형태로 방 안 전원(선수·관전자)에게 전달</td></tr>
+  <tr class="s2c"><td>CHAT</td><td>S→C</td><td>CHAT + text</td><td>"이름 : 내용" 형태로 방 안 전원(선수/관전자)에게 전달</td></tr>
   <tr class="s2c"><td>MISSION_START</td><td>S→C</td><td>MISSION_START + mission</td><td>기물이 찬스 칸에 도착하면 선수에게만 서버가 먼저 보냄(관전자는 SYSTEM 안내). 미션 중 이동 불가, 제한 시간이 지나면 승자 없이 MISSION_RESULT</td></tr>
   <tr class="c2s"><td>MISSION_ANSWER</td><td>C→S</td><td>MISSION_ANSWER + text</td><td>정답이면 먼저 맞힌 선수가 승자 → MISSION_RESULT. 실패: ERROR(WRONG_ANSWER: 오답, NOT_ALLOWED: 진행 중인 미션 없음)</td></tr>
   <tr class="s2c"><td>MISSION_RESULT</td><td>S→C</td><td>MISSION_RESULT + color(승자/없음) + text</td><td>미션 결과를 선수에게 전달. 점수가 낮은 쪽이 이기면 '한 번 더 이동' 혜택</td></tr>
@@ -91,7 +91,7 @@
 <h2>(3) 시퀀스 다이어그램</h2>
 <div class="legend"><b class="blue">파란 화살표</b>: 클라이언트가 보낸 메시지(C→S) &nbsp;|&nbsp; <b class="orange">주황 화살표</b>: 서버가 보낸 메시지(S→C) &nbsp;|&nbsp; 모든 화살표는 (2) 메시지 목록에 있는 메시지이며, 종료는 메시지 없이 연결이 끊기는 것으로 표시했다.</div>
 
-<div class="caption">정상 흐름: 접속 → 로그인 → 방 만들기·나가기 → 접속 종료 (방 목록이 다른 클라이언트에게도 전달됨)</div>
+<div class="caption">정상 흐름: 접속 → 로그인 → 방 만들기/나가기 → 접속 종료 (방 목록이 다른 클라이언트에게도 전달됨)</div>
 <img src="img/sequence_success.webp" alt="정상 흐름 시퀀스 다이어그램">
 
 <div class="caption">실패 흐름: 이미 접속 중인 이름으로 로그인 → ERROR(NAME_TAKEN) → 다른 이름으로 재입력 → 성공</div>
