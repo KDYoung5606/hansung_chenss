@@ -102,6 +102,8 @@ public class RoomCheck {
     public static void main(String[] args) throws Exception {
         int port = 54399;
         ChessServer server = new ChessServer(port);
+        server.setTurnSeconds(600);
+        server.setEventsEnabled(false); // 이 점검은 이동을 많이 하므로 3수마다 열리는 이벤트는 끈다 (EventCheck에서 확인)
         server.runServer();
         Thread.sleep(500);
 

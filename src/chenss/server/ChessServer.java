@@ -6,6 +6,7 @@ import chenss.common.ErrorCode;
 import chenss.common.MessageType;
 import chenss.common.Piece;
 import chenss.common.PieceType;
+import chenss.common.RewardType;
 import chenss.common.RoomInfo;
 import chenss.common.Side;
 
@@ -21,6 +22,7 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Random;
 import java.util.Vector;
 import javax.swing.JButton;
 import javax.swing.JFrame;
@@ -46,6 +48,14 @@ public class ChessServer extends JFrame {
 
     private Map<Integer, Room> rooms = new LinkedHashMap<Integer, Room>(); // 만들어진 방을 한번에 관리하기 위한 hashmap 객체
     private int nextRoomId = 1; // 임의의 roomid, 방이 만들어질 떄마다 1씩 증가하는 방식
+
+    // 이벤트(변형 규칙) 설정: 기본값이 실제 게임 값이고, 테스트에서만 바꾼다
+    private boolean eventsEnabled = true;
+    private int missionSeconds = 20;    // 미션 제한 시간
+    private int rewardSeconds = 15;     // 이긴 사람이 보상을 고르는 제한 시간
+    private int eventIntroMillis = 2000; // 화면에 "이벤트 발생!"을 보여 주는 시간 (미션 시간에 더해서 기다린다)
+    private int turnSeconds = 30;        // 차례마다의 제한 시간 (초)
+    private final MissionBank missionBank = new MissionBank(new Random());
 
     public ChessServer(int port) {
         this(port, 100, 100);
@@ -240,9 +250,17 @@ public class ChessServer extends JFrame {
         }
         room.add(handler);
         handler.room = room;
-        printDisplay(room.getName() + " : " + handler.name + " 입장");
-        room.broadcast(ChessMessage.system(handler.name + "님이 입장했습니다."));
+        boolean spectator = room.isSpectator(handler); // 선수 자리가 이미 차 있으면 관전자로 들어간다
+        printDisplay(room.getName() + " : " + handler.name + (spectator ? " 관전 입장" : " 입장"));
+        room.broadcast(ChessMessage.system(handler.name + (spectator ? "님이 관전을 시작했습니다." : "님이 입장했습니다.")));
         room.broadcast(ChessMessage.roomState(room.toInfo()));
+        if (spectator && room.isPlaying()) {
+            // 게임 중에 들어온 관전자에게는 지금까지의 판과 차례를 한 번 보내 준다 (이후는 방 전체 중계로 따라온다)
+            handler.sendMessage(ChessMessage.spectate(room.getBoard(), room.getTurn(), room.getBonusSquare(), turnSeconds));
+            if (room.isEventPhase()) {
+                handler.sendMessage(ChessMessage.eventStart(room.getMission().getType(), room.getMission().getQuestion(), missionSeconds));
+            }
+        }
         broadcastRoomList(); // 인원이 바뀐 방 목록을 대기방에 있는 접속자들에게 보내기 (방 안 사람들은 위에서 이미 받았다)
     }
 
@@ -259,8 +277,14 @@ public class ChessServer extends JFrame {
         if (trimmed.length() > MAX_CHAT_LENGTH) { // 최대길이 (200) 보다 크면 200까지만 자른다.
             trimmed = trimmed.substring(0, MAX_CHAT_LENGTH);
         }
-        printDisplay(handler.room.getName() + " : " + handler.name + " : " + trimmed);
-        handler.room.broadcast(ChessMessage.chat(handler.name + " : " + trimmed));
+        boolean spectator = handler.room.isSpectator(handler);
+        if (spectator && handler.room.isEventPhase()) { // 미션 중에는 관전자가 정답을 알려 주지 못하도록 막는다
+            handler.sendMessage(ChessMessage.error(ErrorCode.CHAT_BLOCKED, "미션 중에는 관전자가 채팅할 수 없습니다."));
+            return;
+        }
+        String speaker = spectator ? "[관전] " + handler.name : handler.name;
+        printDisplay(handler.room.getName() + " : " + speaker + " : " + trimmed);
+        handler.room.broadcast(ChessMessage.chat(speaker + " : " + trimmed));
     }
 
     // 방을 나가 대기방으로 돌려보낸다. 나간 사람도 대기방 목록을 받는다
@@ -292,6 +316,12 @@ public class ChessServer extends JFrame {
         handler.room = null; // 해당 사용자의 room을 null로 함
         if (room.isEmpty()) { // 방에 아무도 없다면 방을 삭제
             room.endGame(); // 카운트다운 스레드가 남은 방에서 게임을 시작하지 않도록 상태를 닫는다
+            // 선수가 모두 나가면 방이 닫히므로 남은 관전자는 대기방으로 돌려보낸다
+            for (ClientHandler spectator : room.getSpectators()) {
+                spectator.room = null;
+                spectator.sendMessage(ChessMessage.system("선수가 모두 나가 방이 닫혔습니다."));
+                spectator.sendMessage(ChessMessage.lobby());
+            }
             rooms.remove(room.getId());
             printDisplay(room.getName() + " 삭제");
         } else { // 방에 사람이 남아있다면 남은 사람에게 퇴장 안내와 바뀐 방 정보를 보낸다.
@@ -329,7 +359,8 @@ public class ChessServer extends JFrame {
             return;
         }
         if (!room.toggleReady(handler)) {
-            handler.sendMessage(ChessMessage.error(ErrorCode.CANNOT_START, "방장은 준비할 수 없습니다."));
+            handler.sendMessage(ChessMessage.error(ErrorCode.CANNOT_START,
+                    room.isSpectator(handler) ? "관전자는 준비할 수 없습니다." : "방장은 준비할 수 없습니다."));
             return;
         }
         room.broadcast(ChessMessage.roomState(room.toInfo()));
@@ -387,8 +418,13 @@ public class ChessServer extends JFrame {
         }
         room.startGame();
         printDisplay(room.getName() + " : 게임 시작");
-        room.getWhite().sendMessage(ChessMessage.gameStart(room.getBoard(), Side.WHITE));
-        room.getBlack().sendMessage(ChessMessage.gameStart(room.getBoard(), Side.BLACK));
+        room.getWhite().sendMessage(ChessMessage.gameStart(room.getBoard(), Side.WHITE, turnSeconds));
+        room.getBlack().sendMessage(ChessMessage.gameStart(room.getBoard(), Side.BLACK, turnSeconds));
+        // 이미 방에 들어와 있는 관전자에게는 현재 판을 알린다
+        for (ClientHandler spectator : room.getSpectators()) {
+            spectator.sendMessage(ChessMessage.spectate(room.getBoard(), room.getTurn(), -1, turnSeconds));
+        }
+        startTurnTimer(room);
     }
 
     // 항복: 항복한 쪽이 지고 상대가 이긴다
@@ -416,17 +452,159 @@ public class ChessServer extends JFrame {
         ErrorCode problem = room.checkMove(handler, from, to);
         if (problem != null) {
             String text = problem == ErrorCode.GAME_NOT_STARTED ? "게임 중이 아닙니다."
+                    : problem == ErrorCode.EVENT_IN_PROGRESS ? "이벤트 중에는 이동할 수 없습니다."
                     : problem == ErrorCode.NOT_YOUR_TURN ? "내 차례가 아닙니다." : "갈 수 없는 칸입니다.";
             handler.sendMessage(ChessMessage.error(problem, text));
             return;
         }
         Side mover = room.getTurn();
         Piece captured = room.applyMove(from, to);
-        room.broadcast(ChessMessage.move(from, to, room.getBoard(), room.getTurn()));
+        room.broadcast(ChessMessage.move(from, to, room.getBoard(), room.getTurn(), room.getBonusSquare(), turnSeconds));
         // 킹을 잡으면 게임이 끝난다 (체크, 체크메이트 판정은 아직 없다)
         if (captured != null && captured.getType() == PieceType.KING) {
             finishGame(room, mover, "킹 포획");
+        } else if (eventsEnabled && room.isEventDue()) {
+            startEvent(room);
+        } else {
+            startTurnTimer(room);
         }
+    }
+
+    // 차례마다 제한 시간을 센다. 같은 차례가 계속되고 있을 때만 시간 초과로 인정한다
+    private void startTurnTimer(final Room room) {
+        final long id = room.nextTurnId();
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    Thread.sleep(turnSeconds * 1000L);
+                } catch (InterruptedException e) {
+                    return;
+                }
+                turnTimeout(room, id);
+            }
+        }).start();
+    }
+
+    // 제한 시간 안에 두지 못하면 차례가 상대에게 넘어간다
+    private synchronized void turnTimeout(Room room, long id) {
+        if (!room.isMovePhase() || room.getTurnId() != id) {
+            return;
+        }
+        room.passTurn();
+        printDisplay(room.getName() + " : 시간 초과로 차례가 넘어감");
+        room.broadcast(ChessMessage.boardUpdate(room.getBoard(), room.getTurn(), -1, "시간이 초과되어 차례가 상대에게 넘어갑니다.", turnSeconds));
+        startTurnTimer(room);
+    }
+
+    // 합쳐서 3수가 쌓이면 이벤트를 연다: 이동을 멈추고 방 안 모두에게 같은 미션을 보낸다
+    private void startEvent(final Room room) {
+        int number = room.getEventCount() + 1;
+        MissionBank.Mission mission = missionBank.createMission(number);
+        room.startEvent(mission, number);
+        printDisplay(room.getName() + " : 이벤트 " + number + " 시작 (" + mission.getType() + ")");
+        room.broadcast(ChessMessage.eventStart(mission.getType(), mission.getQuestion(), missionSeconds));
+        final long id = room.getEventId();
+        startTimer(room, id, eventIntroMillis + missionSeconds * 1000L, false);
+    }
+
+    // 정해진 시간이 지나면 같은 단계가 계속되고 있는지 확인해서 시간 초과를 처리한다. 별도 스레드로 기다린다
+    private void startTimer(final Room room, final long id, final long millis, final boolean reward) {
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    Thread.sleep(millis);
+                } catch (InterruptedException e) {
+                    return;
+                }
+                if (reward) {
+                    rewardTimeout(room, id);
+                } else {
+                    eventTimeout(room, id);
+                }
+            }
+        }).start();
+    }
+
+    // 미션 시간이 지났는데 아무도 성공하지 못했다: 보상 없이 이동을 다시 시작한다
+    private synchronized void eventTimeout(Room room, long id) {
+        if (!room.isEventPhase() || room.getEventId() != id) {
+            return;
+        }
+        room.resumePlay();
+        printDisplay(room.getName() + " : 이벤트 시간 초과");
+        room.broadcast(ChessMessage.eventResult(null, null, "시간이 지나 이벤트가 끝났습니다. 아무도 성공하지 못했습니다.", turnSeconds));
+        startTurnTimer(room);
+    }
+
+    // 보상 선택 시간이 지났다: 보상은 취소되고 이동을 다시 시작한다
+    private synchronized void rewardTimeout(Room room, long id) {
+        if (!room.isRewardPhase() || room.getEventId() != id) {
+            return;
+        }
+        room.resumePlay();
+        printDisplay(room.getName() + " : 보상 선택 시간 초과");
+        room.broadcast(ChessMessage.eventResult(null, null, "보상 선택 시간이 지나 보상이 취소되었습니다.", turnSeconds));
+        startTurnTimer(room);
+    }
+
+    // 이벤트 미션의 답. 가장 먼저 맞힌 사람이 이기고 랜덤 보상을 받는다. 틀리면 그 사람에게만 알린다
+    private synchronized void handleAnswer(ClientHandler handler, String text) {
+        Room room = handler.room;
+        Side side = room == null ? null : room.sideOf(handler);
+        if (room == null || !room.isEventPhase() || side == null) {
+            handler.sendMessage(ChessMessage.error(ErrorCode.EVENT_IN_PROGRESS, "지금은 답을 낼 수 있는 때가 아닙니다."));
+            return;
+        }
+        if (!room.getMission().isCorrect(text)) {
+            handler.sendMessage(ChessMessage.error(ErrorCode.WRONG_ANSWER, "틀렸습니다. 다시 입력하세요."));
+            return;
+        }
+        RewardType reward = missionBank.createReward(room.getEventCount());
+        room.startReward(side, reward);
+        String rewardText = reward == RewardType.TRANSFORM ? "기물 변신" : "선택한 기물 2번 이동";
+        printDisplay(room.getName() + " : 이벤트 성공 " + handler.name + " (" + rewardText + ")");
+        room.broadcast(ChessMessage.eventResult(side, reward, handler.name + "님이 미션에 성공했습니다! 보상: " + rewardText, 0));
+        startTimer(room, room.getEventId(), rewardSeconds * 1000L, true);
+    }
+
+    // 이긴 사람이 고른 기물에 보상을 적용한다. 고를 수 없는 기물이면 이긴 사람에게만 알리고 다시 고르게 한다
+    private synchronized void handleRewardPick(ClientHandler handler, int square, PieceType pieceType) {
+        Room room = handler.room;
+        if (room == null || !room.isRewardPhase() || room.sideOf(handler) != room.getWinnerSide()) {
+            handler.sendMessage(ChessMessage.error(ErrorCode.INVALID_PICK, "지금은 보상을 고를 수 없습니다."));
+            return;
+        }
+        RewardType reward = room.getReward();
+        if (!room.applyReward(square, pieceType)) {
+            handler.sendMessage(ChessMessage.error(ErrorCode.INVALID_PICK,
+                    "고를 수 없는 기물입니다. 킹은 고를 수 없고, 변신은 다른 기물로만 바꿀 수 있고, 2번 이동은 움직일 수 있는 기물이어야 합니다."));
+            return;
+        }
+        String notice = reward == RewardType.TRANSFORM
+                ? handler.name + "님의 기물이 " + pieceType.getLabel() + "(으)로 변신했습니다. 2번 이동할 때까지 유지됩니다."
+                : handler.name + "님이 선택한 기물로 2번 연속 이동합니다.";
+        printDisplay(room.getName() + " : " + notice);
+        room.broadcast(ChessMessage.boardUpdate(room.getBoard(), room.getTurn(), room.getBonusSquare(), notice, turnSeconds));
+        startTurnTimer(room);
+    }
+
+    // 테스트용: 이벤트를 켜고 끈다
+    void setEventsEnabled(boolean enabled) {
+        this.eventsEnabled = enabled;
+    }
+
+    // 테스트용: 차례 제한 시간(초)을 바꾼다
+    void setTurnSeconds(int turnSeconds) {
+        this.turnSeconds = turnSeconds;
+    }
+
+    // 테스트용: 미션 제한 시간(초), 보상 선택 제한 시간(초), 이벤트 안내 시간(밀리초)을 바꾼다
+    void setEventTimes(int missionSeconds, int rewardSeconds, int introMillis) {
+        this.missionSeconds = missionSeconds;
+        this.rewardSeconds = rewardSeconds;
+        this.eventIntroMillis = introMillis;
     }
 
     // 연결이 끊어지면 users에서 해당 사용자를 제거하고, 방에 있었다면 방에서도 내보낸다. users와 방 정보를 함께 바꾸므로 synchronized로 선언
@@ -479,6 +657,10 @@ public class ChessServer extends JFrame {
                         handleStartGame(this);
                     } else if (message.getType() == MessageType.RESIGN) {
                         handleResign(this);
+                    } else if (message.getType() == MessageType.ANSWER) {
+                        handleAnswer(this, message.getText());
+                    } else if (message.getType() == MessageType.REWARD_PICK) {
+                        handleRewardPick(this, message.getSquare(), message.getPieceType());
                     } else if (message.getType() == MessageType.MOVE) {
                         handleMove(this, message.getFrom(), message.getTo());
                     }

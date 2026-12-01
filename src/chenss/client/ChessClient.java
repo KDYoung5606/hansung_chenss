@@ -2,6 +2,9 @@
 package chenss.client;
 
 import chenss.common.ChessMessage;
+import chenss.common.ErrorCode;
+import chenss.common.PieceType;
+import chenss.common.RewardType;
 import chenss.common.RoomInfo;
 import chenss.common.Side;
 
@@ -9,6 +12,7 @@ import java.awt.BorderLayout;
 import java.awt.CardLayout;
 import java.awt.Dimension;
 import java.awt.FlowLayout;
+import java.awt.Font;
 import java.awt.GridLayout;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
@@ -22,8 +26,10 @@ import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.net.UnknownHostException;
+import javax.swing.BorderFactory;
 import javax.swing.DefaultListModel;
 import javax.swing.JButton;
+import javax.swing.JDialog;
 import javax.swing.JFrame;
 import javax.swing.JLabel;
 import javax.swing.JList;
@@ -43,6 +49,9 @@ public class ChessClient extends JFrame {
     private static final String LOG_CARD = "LOG";
     private static final String LOBBY_CARD = "LOBBY";
     private static final String ROOM_CARD = "ROOM";
+    private static final String BOARD_CARD = "BOARD"; // 게임 화면 안: 체스판
+    private static final String EVENT_CARD = "EVENT"; // 게임 화면 안: 이벤트 미션
+    private static final int EVENT_INTRO_MILLIS = 2000; // "이벤트 발생!"을 보여 주는 시간 (서버가 미션 시간에 더해서 기다린다)
 
     private CardLayout cardLayout;
     private JPanel centerPanel;
@@ -59,7 +68,11 @@ public class ChessClient extends JFrame {
     private JButton b_send;
     private JButton b_leaveRoom;
     private BoardPanel boardPanel;
+    private EventPanel eventPanel;
+    private CardLayout gameCards;
+    private JPanel gamePanelCards;
     private JLabel l_game;
+    private JDialog noticeDialog; // 지금 떠 있는 안내창 (새 안내가 오면 이전 것은 닫는다)
     private JButton b_ready;
     private JButton b_startGame;
     private JButton b_resign;
@@ -80,7 +93,13 @@ public class ChessClient extends JFrame {
     private boolean inRoom = false;
     private String myName;
     private RoomInfo currentRoom;
+    private boolean spectating = false;       // 선수가 아니라 관전자로 들어와 있음
+    private int turnSecondsLeft = 0;          // 이번 차례의 남은 시간 (서버가 알려 준 값에서 1초마다 줄인다)
+    private Timer turnTimer;
     private boolean countingDown = false;
+    private boolean eventActive = false;      // 이벤트 미션이 진행 중
+    private boolean rewardWaiting = false;    // 상대가 보상을 고르는 중
+    private RewardType pendingReward = null;  // 내가 고를 보상 (없으면 null)
     private boolean playing = false;
     private Side mySide;
     private Side turn;
@@ -200,6 +219,17 @@ public class ChessClient extends JFrame {
             }
         });
 
+        eventPanel = new EventPanel(new EventPanel.AnswerListener() {
+            @Override
+            public void onAnswer(String text) {
+                sendMessage(ChessMessage.answer(text));
+            }
+        });
+        gameCards = new CardLayout();
+        gamePanelCards = new JPanel(gameCards);
+        gamePanelCards.add(boardPanel, BOARD_CARD);
+        gamePanelCards.add(eventPanel, EVENT_CARD);
+
         l_game = new JLabel(" ");
 
         // 방장이 아닌 사람: 준비 / 준비 취소
@@ -239,7 +269,7 @@ public class ChessClient extends JFrame {
 
         JPanel panel = new JPanel(new BorderLayout());
         panel.add(bar, BorderLayout.NORTH);
-        panel.add(boardPanel, BorderLayout.CENTER);
+        panel.add(gamePanelCards, BorderLayout.CENTER);
         return panel;
     }
 
@@ -499,9 +529,11 @@ public class ChessClient extends JFrame {
                 updateButtons();
                 break;
             case ERROR:
-                if (loggedIn && inRoom) {
-                    // 방 안에서의 실패(게임 시작, 이동 등)는 채팅창에 안내한다
-                    printChat("[안내] " + message.getText());
+                if (message.getError() == ErrorCode.WRONG_ANSWER) {
+                    eventPanel.showWrong();
+                } else if (loggedIn && inRoom) {
+                    // 방 안에서의 실패(게임 시작, 이동 등)는 잠깐 보였다 사라지는 안내창으로 알린다
+                    showNotice(message.getText(), 2000);
                 } else if (loggedIn) {
                     // 로그인 이후의 실패는 대기방 아래 안내줄에 보여 준다
                     l_lobbyMessage.setText(message.getText());
@@ -544,11 +576,10 @@ public class ChessClient extends JFrame {
                     // 카운트다운 중에 상대가 나가서 시작이 취소됨
                     countingDown = false;
                     boardPanel.setOverlay(null);
-                    printChat("[안내] 상대가 나가 게임 시작이 취소되었습니다.");
+                    showNotice("상대가 나가 게임 시작이 취소되었습니다.", 2000);
                 } else {
                     countingDown = true;
                     boardPanel.setOverlay(String.valueOf(message.getSeconds()));
-                    printChat("[안내] " + message.getSeconds());
                 }
                 showGameStatus();
                 break;
@@ -559,23 +590,93 @@ public class ChessClient extends JFrame {
                 turn = Side.WHITE;
                 boardPanel.update(message.getBoard(), mySide, turn == mySide);
                 showStartOverlay();
-                printChat("[안내] 게임을 시작합니다. 당신은 " + mySide.getLabel() + "입니다.");
+                showNotice("게임을 시작합니다. 당신은 " + mySide.getLabel() + "입니다.", 2000);
+                startTurnClock(message.getSeconds());
+                showGameStatus();
+                break;
+            case SPECTATE:
+                // 관전자: 지금의 판과 차례를 받아 읽기 전용으로 보여 준다 (이후의 이동은 다른 사람과 같은 메시지로 따라온다)
+                countingDown = false;
+                playing = true;
+                mySide = null;
+                turn = message.getSide();
+                boardPanel.setOverlay(null);
+                boardPanel.update(message.getBoard(), null, false, -1);
+                startTurnClock(message.getSeconds());
                 showGameStatus();
                 break;
             case MOVE:
                 turn = message.getSide();
-                boardPanel.update(message.getBoard(), mySide, playing && turn == mySide);
+                startTurnClock(message.getSeconds());
+                // 보상이 적용되었거나 이동이 있었으니 보상 선택은 끝났다
+                boardPanel.setPickListener(null);
+                pendingReward = null;
+                rewardWaiting = false;
+                boardPanel.update(message.getBoard(), mySide, playing && turn == mySide, message.getSquare());
+                if (message.getFrom() == -1 && message.getText() != null) {
+                    showNotice(message.getText(), 2500);
+                }
+                showGameStatus();
+                break;
+            case EVENT_START:
+                // 이벤트가 시작되면 이동을 막고 "이벤트 발생!"을 잠깐 보여 준 뒤 미션 화면으로 바꾼다
+                eventActive = true;
+                stopTurnClock();
+                boardPanel.setMyTurn(false);
+                boardPanel.setOverlay("이벤트 발생!");
+                final String question = message.getText();
+                final int missionSeconds = message.getSeconds();
+                Timer intro = new Timer(EVENT_INTRO_MILLIS, new ActionListener() {
+                    @Override
+                    public void actionPerformed(ActionEvent e) {
+                        if (eventActive) {
+                            boardPanel.setOverlay(null);
+                            eventPanel.start(question, missionSeconds);
+                            eventPanel.setReadOnly(spectating); // 관전자는 문제만 볼 수 있다
+                            gameCards.show(gamePanelCards, EVENT_CARD);
+                        }
+                    }
+                });
+                intro.setRepeats(false);
+                intro.start();
+                showGameStatus();
+                break;
+            case EVENT_RESULT:
+                eventActive = false;
+                eventPanel.stop();
+                gameCards.show(gamePanelCards, BOARD_CARD);
+                if (message.getReward() == null) {
+                    // 승자가 없거나 보상이 취소됨: 원래 차례로 이동을 다시 시작한다
+                    pendingReward = null;
+                    rewardWaiting = false;
+                    boardPanel.setPickListener(null);
+                    boardPanel.setMyTurn(playing && turn == mySide);
+                    startTurnClock(message.getSeconds());
+                    showNotice(message.getText(), 2000);
+                } else if (spectating) {
+                    rewardWaiting = true;
+                    showNotice(message.getText(), 3000);
+                } else if (message.getSide() == mySide) {
+                    startRewardPick(message.getReward());
+                    showNotice("미션 성공! 보상: " + rewardDescription(message.getReward()), 3000);
+                } else {
+                    rewardWaiting = true;
+                    showNotice("상대방이 이겼습니다.", 2000);
+                }
                 showGameStatus();
                 break;
             case GAME_OVER:
                 playing = false;
                 countingDown = false;
+                endEventUi();
+                stopTurnClock();
                 boardPanel.update(message.getBoard(), mySide, false);
                 boolean win = message.getSide() == mySide;
-                String result = resultText(win, message.getText());
-                printChat("[안내] " + result);
+                String result = spectating
+                        ? message.getSide().getLabel() + " 승리 (" + message.getText() + ")"
+                        : resultText(win, message.getText());
                 showGameStatus();
-                JOptionPane.showMessageDialog(this, result, win ? "승리" : "패배", JOptionPane.INFORMATION_MESSAGE);
+                showNotice(result, 3000);
                 break;
             default:
                 break;
@@ -585,21 +686,73 @@ public class ChessClient extends JFrame {
     // 방 안 화면의 방 이름, 방장, 참가자 표시를 갱신한다
     private void showRoom(RoomInfo room) {
         currentRoom = room;
-        l_room.setText(room.getName() + " (방장: " + room.getHostName() + ")");
-        l_members.setText("참가자 " + room.getMemberCount() + "명: " + String.join(", ", room.getMemberNames()));
+        spectating = myName != null && java.util.Arrays.asList(room.getSpectatorNames()).contains(myName);
+        l_room.setText(room.getName() + " (방장: " + room.getHostName() + ")" + (spectating ? "   [관전 중]" : ""));
+        String members = "선수 " + room.getMemberCount() + "명: " + String.join(", ", room.getMemberNames());
+        if (room.getSpectatorCount() > 0) {
+            members += "   /   관전 " + room.getSpectatorCount() + "명: " + String.join(", ", room.getSpectatorNames());
+        }
+        l_members.setText(members);
         showGameStatus();
+    }
+
+    // 서버가 알려 준 차례 제한 시간(초)을 1초마다 줄여서 화면에 보여 준다. 0이면 표시하지 않는다
+    private void startTurnClock(int seconds) {
+        stopTurnClock();
+        if (seconds <= 0) {
+            return;
+        }
+        turnSecondsLeft = seconds;
+        turnTimer = new Timer(1000, new ActionListener() {
+            @Override
+            public void actionPerformed(ActionEvent e) {
+                if (turnSecondsLeft > 0) {
+                    turnSecondsLeft--;
+                    showGameStatus();
+                }
+            }
+        });
+        turnTimer.start();
+    }
+
+    private void stopTurnClock() {
+        if (turnTimer != null) {
+            turnTimer.stop();
+            turnTimer = null;
+        }
+        turnSecondsLeft = 0;
     }
 
     // 방 화면의 안내 글줄과 버튼을 한 번에 갱신한다
     // 방장: 게임 시작(상대가 준비했을 때만 켜짐) / 상대: 준비 토글 / 둘 다: 항복(게임 중에만), 방 나가기(카운트다운과 게임 중에는 잠김)
     private void showGameStatus() {
-        boolean busy = countingDown || playing;
+        boolean busy = !spectating && (countingDown || playing); // 관전자는 게임 중에도 나갈 수 있다
         boolean host = currentRoom != null && myName != null && myName.equals(currentRoom.getHostName());
+        String clock = turnSecondsLeft > 0 ? " / 남은 시간 " + turnSecondsLeft + "초" : "";
         boolean twoPlayers = currentRoom != null && currentRoom.getMemberCount() == 2;
         boolean guestReady = currentRoom != null && currentRoom.isGuestReady();
 
-        if (playing) {
-            l_game.setText("나: " + mySide.getLabel() + " / 차례: " + turn.getLabel() + (turn == mySide ? " (내 차례)" : ""));
+        if (spectating) {
+            if (eventActive) {
+                l_game.setText("관전 중 / 선수들이 미션 중입니다");
+            } else if (rewardWaiting) {
+                l_game.setText("관전 중 / 선수가 보상을 고르는 중");
+            } else if (playing) {
+                l_game.setText("관전 중 / 차례: " + turn.getLabel() + clock);
+            } else if (countingDown) {
+                l_game.setText("관전 중 / 곧 게임이 시작됩니다...");
+            } else {
+                l_game.setText("관전 중 / 게임이 시작되기를 기다리는 중");
+            }
+        } else if (pendingReward != null) {
+            l_game.setText(pendingReward == RewardType.TRANSFORM
+                    ? "보상! 변신시킬 내 기물을 고르세요 (킹 제외)" : "보상! 2번 이동할 내 기물을 고르세요 (킹 제외)");
+        } else if (eventActive) {
+            l_game.setText("이벤트 미션 진행 중!");
+        } else if (rewardWaiting) {
+            l_game.setText("상대가 보상을 고르는 중...");
+        } else if (playing) {
+            l_game.setText("나: " + mySide.getLabel() + " / 차례: " + turn.getLabel() + (turn == mySide ? " (내 차례)" : "") + clock);
         } else if (countingDown) {
             l_game.setText("곧 게임이 시작됩니다...");
         } else if (!twoPlayers) {
@@ -610,13 +763,19 @@ public class ChessClient extends JFrame {
             l_game.setText(guestReady ? "준비 완료. 방장이 시작하기를 기다리는 중" : "준비 버튼을 눌러 주세요.");
         }
 
-        b_startGame.setVisible(host);
+        b_startGame.setVisible(host && !spectating);
         b_startGame.setEnabled(host && !busy && twoPlayers && guestReady);
-        b_ready.setVisible(!host);
+        b_ready.setVisible(!host && !spectating);
         b_ready.setText(guestReady ? "준비 취소" : "준비");
         b_ready.setEnabled(!host && !busy && twoPlayers);
-        b_resign.setEnabled(playing);
+        b_resign.setVisible(!spectating);
+        b_resign.setEnabled(playing && !spectating);
         b_leaveRoom.setEnabled(!busy);
+
+        // 미션 중에는 관전자가 정답을 알려 주지 못하도록 채팅 입력을 막는다 (서버도 막는다)
+        boolean chatBlocked = spectating && eventActive;
+        t_input.setEnabled(!chatBlocked);
+        b_send.setEnabled(!chatBlocked);
     }
 
     // 항복 전에 한 번 더 확인한다. "예"를 눌렀을 때만 서버에 보낸다
@@ -640,10 +799,82 @@ public class ChessClient extends JFrame {
         return win ? "승리했습니다! 상대가 나갔습니다." : "패배했습니다.";
     }
 
+    // 이벤트 보상을 고르는 단계: 내 기물(킹 제외)을 누르면 서버로 보낸다. 변신이면 바뀔 기물도 고른다
+    private void startRewardPick(final RewardType reward) {
+        pendingReward = reward;
+        boardPanel.setPickListener(new BoardPanel.PickListener() {
+            @Override
+            public void onPick(int square) {
+                if (reward == RewardType.TRANSFORM) {
+                    PieceType[] types = {PieceType.QUEEN, PieceType.ROOK, PieceType.BISHOP, PieceType.KNIGHT};
+                    String[] labels = new String[types.length];
+                    for (int i = 0; i < types.length; i++) {
+                        labels[i] = types[i].getLabel();
+                    }
+                    int answer = JOptionPane.showOptionDialog(ChessClient.this, "어떤 기물로 바꿀까요?", "기물 변신",
+                            JOptionPane.DEFAULT_OPTION, JOptionPane.QUESTION_MESSAGE, null, labels, labels[0]);
+                    if (answer >= 0) {
+                        sendMessage(ChessMessage.rewardPick(square, types[answer]));
+                    }
+                } else {
+                    sendMessage(ChessMessage.rewardPick(square, null));
+                }
+            }
+        });
+    }
+
+    // 이벤트 화면과 보상 선택 상태를 모두 끝낸다 (게임이 끝났거나 방을 나갈 때)
+    private void endEventUi() {
+        eventActive = false;
+        rewardWaiting = false;
+        pendingReward = null;
+        eventPanel.stop();
+        gameCards.show(gamePanelCards, BOARD_CARD);
+        boardPanel.setPickListener(null);
+        boardPanel.setOverlay(null);
+    }
+
     // 게임이 시작되면 "게임 스타트!"를 1초 동안 판 위에 보여 준다
     private void showStartOverlay() {
-        boardPanel.setOverlay("게임 스타트!");
-        Timer timer = new Timer(1000, new ActionListener() {
+        flashOverlay("게임 스타트!", 1000);
+    }
+
+    private String rewardDescription(RewardType reward) {
+        return reward == RewardType.TRANSFORM
+                ? "기물 변신 (내 기물 하나를 다른 기물로 바꾸고, 내가 2번 이동할 때까지 유지)"
+                : "선택한 기물을 연속으로 2번 이동";
+    }
+
+    // 게임 안내(이벤트 결과, 보상, 오류 등)를 잠깐 보였다가 저절로 사라지는 안내창으로 보여 준다. 채팅창은 대화에만 쓴다
+    private void showNotice(String text, int millis) {
+        if (noticeDialog != null) {
+            noticeDialog.dispose();
+        }
+        final JDialog dialog = new JDialog(this, "알림", false);
+        String safe = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"); // 이름에 html 문자가 있어도 글자 그대로 보이게
+        JLabel label = new JLabel("<html><div style='text-align:center; width:260px'>" + safe + "</div></html>", SwingConstants.CENTER);
+        label.setFont(new Font("Malgun Gothic", Font.BOLD, 15));
+        label.setBorder(BorderFactory.createEmptyBorder(20, 30, 20, 30));
+        dialog.add(label);
+        dialog.setFocusableWindowState(false); // 답을 입력하는 중에 포커스를 빼앗지 않는다
+        dialog.pack();
+        dialog.setLocationRelativeTo(this);
+        dialog.setVisible(true);
+        noticeDialog = dialog;
+        Timer timer = new Timer(millis, new ActionListener() {
+            @Override
+            public void actionPerformed(ActionEvent e) {
+                dialog.dispose();
+            }
+        });
+        timer.setRepeats(false);
+        timer.start();
+    }
+
+    // 판 위에 큰 글자를 잠깐 보여 준다
+    private void flashOverlay(String text, int millis) {
+        boardPanel.setOverlay(text);
+        Timer timer = new Timer(millis, new ActionListener() {
             @Override
             public void actionPerformed(ActionEvent e) {
                 boardPanel.setOverlay(null);
@@ -655,6 +886,9 @@ public class ChessClient extends JFrame {
 
     // 방을 나가거나 연결이 끊겼을 때: 게임 상태를 처음으로 돌린다
     private void resetGame() {
+        endEventUi();
+        stopTurnClock();
+        spectating = false;
         countingDown = false;
         playing = false;
         mySide = null;

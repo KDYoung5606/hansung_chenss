@@ -77,6 +77,23 @@ public class Board implements Serializable {
         return captured;
     }
 
+    // 그 칸의 기물을 newType으로 바꾼다. moves번 이동하면 원래 기물로 돌아온다
+    public void transform(int square, PieceType newType, int moves) {
+        grid[rowOf(square)][colOf(square)] = get(square).disguisedAs(newType, moves);
+    }
+
+    // side가 한 번 이동한 뒤에 부른다. 그 편의 변신 기물이 남은 횟수를 하나 줄이고, 끝나면 원래대로 돌아온다
+    public void tickDisguise(Side side) {
+        for (int row = 0; row < SIZE; row++) {
+            for (int col = 0; col < SIZE; col++) {
+                Piece piece = grid[row][col];
+                if (piece != null && piece.getSide() == side && piece.isDisguised()) {
+                    grid[row][col] = piece.ticked();
+                }
+            }
+        }
+    }
+
     private void addPawnMoves(List<Integer> moves, Piece pawn, int row, int col) {
         int dir = pawn.getSide() == Side.WHITE ? -1 : 1;
         int startRow = pawn.getSide() == Side.WHITE ? 6 : 1;

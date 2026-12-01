@@ -2,6 +2,7 @@ package chenss.client;
 
 import chenss.common.Board;
 import chenss.common.Piece;
+import chenss.common.PieceType;
 import chenss.common.Side;
 
 import java.awt.BasicStroke;
@@ -26,6 +27,11 @@ public class BoardPanel extends JPanel {
         void onMove(int from, int to);
     }
 
+    // 이벤트 보상으로 기물을 고를 때 쓴다
+    public interface PickListener {
+        void onPick(int square);
+    }
+
     private static final Color LIGHT = new Color(240, 217, 181);
     private static final Color DARK = new Color(181, 136, 99);
     private static final Color SELECTED = new Color(246, 246, 105);
@@ -37,6 +43,8 @@ public class BoardPanel extends JPanel {
     private int selected = -1;
     private List<Integer> hints = new ArrayList<Integer>();
     private MoveListener listener;
+    private PickListener pickListener; // null이 아니면 이동 대신 보상으로 쓸 내 기물(킹 제외)을 고르는 중
+    private int lockedSquare = -1;     // 연속으로 이동해야 하는 기물의 칸 (없으면 -1)
     private String overlay; // 판 위에 크게 보여 줄 글자 (카운트다운 숫자, 게임 스타트!). 없으면 null
 
     public BoardPanel(MoveListener listener) {
@@ -52,11 +60,36 @@ public class BoardPanel extends JPanel {
 
     // 서버가 보낸 판을 보여 준다. myTurn이 true일 때만 기물을 누를 수 있다
     public void update(Board board, Side mySide, boolean myTurn) {
+        update(board, mySide, myTurn, -1);
+    }
+
+    // lockedSquare가 있으면 그 기물을 미리 선택해 두고 다른 기물은 고를 수 없다 (2번 이동 보상)
+    public void update(Board board, Side mySide, boolean myTurn, int lockedSquare) {
         this.board = board;
         this.mySide = mySide;
         this.myTurn = myTurn;
+        this.lockedSquare = myTurn ? lockedSquare : -1;
         selected = -1;
         hints.clear();
+        if (this.lockedSquare != -1 && board.get(this.lockedSquare) != null) {
+            selected = this.lockedSquare;
+            hints = board.legalMoves(this.lockedSquare);
+        }
+        repaint();
+    }
+
+    // 이벤트 중에는 이동을 막고, 끝나면 다시 내 차례일 때만 열어 준다
+    public void setMyTurn(boolean myTurn) {
+        this.myTurn = myTurn;
+        selected = -1;
+        hints.clear();
+        lockedSquare = -1;
+        repaint();
+    }
+
+    // 보상 기물 고르기를 시작한다. null이면 끝낸다
+    public void setPickListener(PickListener pickListener) {
+        this.pickListener = pickListener;
         repaint();
     }
 
@@ -90,7 +123,7 @@ public class BoardPanel extends JPanel {
 
     private void clicked(int x, int y) {
         int cell = cell();
-        if (!myTurn || cell == 0 || x < originX() || y < originY()) {
+        if (cell == 0 || x < originX() || y < originY()) {
             return;
         }
         int displayCol = (x - originX()) / cell;
@@ -100,6 +133,16 @@ public class BoardPanel extends JPanel {
         }
         int square = Board.square(displayIndex(displayRow), displayIndex(displayCol));
 
+        // 보상 기물 고르기: 내 기물(킹 제외)을 누르면 알린다
+        if (pickListener != null) {
+            if (isPickable(square)) {
+                pickListener.onPick(square);
+            }
+            return;
+        }
+        if (!myTurn) {
+            return;
+        }
         if (selected != -1 && hints.contains(square)) {
             int from = selected;
             selected = -1;
@@ -107,6 +150,9 @@ public class BoardPanel extends JPanel {
             repaint();
             listener.onMove(from, square);
             return;
+        }
+        if (lockedSquare != -1) {
+            return; // 2번 이동 중에는 다른 기물을 고를 수 없다
         }
         Piece piece = board.get(square);
         if (piece != null && piece.getSide() == mySide) {
@@ -117,6 +163,11 @@ public class BoardPanel extends JPanel {
             hints.clear();
         }
         repaint();
+    }
+
+    private boolean isPickable(int square) {
+        Piece piece = board.get(square);
+        return piece != null && piece.getSide() == mySide && piece.getType() != PieceType.KING;
     }
 
     @Override
@@ -137,7 +188,8 @@ public class BoardPanel extends JPanel {
                 int x = ox + displayIndex(col) * cell;
                 int y = oy + displayIndex(row) * cell;
 
-                g.setColor(square == selected ? SELECTED : ((row + col) % 2 == 0 ? LIGHT : DARK));
+                boolean pickable = pickListener != null && isPickable(square);
+                g.setColor(square == selected || pickable ? SELECTED : ((row + col) % 2 == 0 ? LIGHT : DARK));
                 g.fillRect(x, y, cell, cell);
 
                 Piece piece = board.get(square);
@@ -167,6 +219,15 @@ public class BoardPanel extends JPanel {
 
     // 백은 흰색 글자에 어두운 테두리, 흑은 검은색 글자로 구분한다
     private void drawPiece(Graphics2D g, Piece piece, int x, int y, int cell) {
+        if (piece.isDisguised()) {
+            // 변신 중인 기물: 파란 테두리와 남은 이동 횟수
+            g.setColor(HINT);
+            g.setStroke(new BasicStroke(3));
+            g.drawRect(x + 2, y + 2, cell - 4, cell - 4);
+            g.setFont(new Font("Malgun Gothic", Font.BOLD, Math.max(10, cell / 4)));
+            g.drawString(String.valueOf(piece.getRemaining()), x + 5, y + 5 + g.getFontMetrics().getAscent());
+            g.setFont(new Font("Segoe UI Symbol", Font.PLAIN, cell * 3 / 4));
+        }
         String symbol = piece.symbol();
         FontMetrics fm = g.getFontMetrics();
         int tx = x + (cell - fm.stringWidth(symbol)) / 2;
